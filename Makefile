@@ -1,8 +1,9 @@
 # Go tooling runs in Docker so a local Go install is optional.
 GO   = docker run --rm -v "$(CURDIR)":/app -w /app -v kal-gocache:/go golang:1.25-alpine
+REDOCLY = docker run --rm -v "$(CURDIR)":/spec -w /spec node:22-alpine npx --yes @redocly/cli@2.87.0
 LINT = docker run --rm -v "$(CURDIR)":/app -w /app -v kal-gocache:/go -v kal-lintcache:/root/.cache golangci/golangci-lint:v2.15.0
 
-.PHONY: init up down logs tidy test vet lint fmt
+.PHONY: init up down logs tidy test vet lint fmt openapi
 
 init: ; test -f .env || cp .env.example .env
 up: init ; docker compose up --build -d
@@ -14,3 +15,4 @@ test: ; $(GO) go test ./...
 vet: ; $(GO) go vet ./...
 lint: ; $(LINT) golangci-lint run
 fmt: ; $(LINT) golangci-lint fmt
+openapi: ; $(REDOCLY) lint openapi.yaml

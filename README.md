@@ -69,7 +69,7 @@ make logs
 make down
 ```
 
-Other targets: `make test`, `make vet`, `make lint`, `make fmt`, `make tidy`. CI runs the same checks (vet, tests with the race detector, golangci-lint, Docker builds).
+Other targets: `make test`, `make vet`, `make lint`, `make fmt`, `make tidy`. CI runs the same checks (vet, tests with the race detector, golangci-lint, OpenAPI lint, Docker builds).
 
 ### Try it
 
@@ -89,6 +89,8 @@ curl -s -H "$H" localhost:8081/media/$ID
 ```
 
 ## API
+
+The contract is in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1, including the webhook the worker sends). CI lints it with a strict ruleset, so the spec can't rot unnoticed. Run `make openapi` to check it locally.
 
 All routes except `/healthz` need `Authorization: Bearer <API_KEY>`.
 

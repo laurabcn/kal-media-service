@@ -52,6 +52,9 @@ func (s *Service) Register(ctx context.Context, id, contentType string) (Media, 
 // store. It is what the Python cron calls after an upload, or again later to
 // retry a failed item. Safe to call repeatedly.
 func (s *Service) RequestProcessing(ctx context.Context, id string) (Media, error) {
+	if !uuidRe.MatchString(id) {
+		return Media{}, ErrInvalidID
+	}
 	m, err := s.repo.Get(ctx, id)
 	if err != nil {
 		return Media{}, err
@@ -71,5 +74,8 @@ func (s *Service) RequestProcessing(ctx context.Context, id string) (Media, erro
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Media, error) {
+	if !uuidRe.MatchString(id) {
+		return Media{}, ErrInvalidID
+	}
 	return s.repo.Get(ctx, id)
 }

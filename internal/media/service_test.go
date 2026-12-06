@@ -115,3 +115,15 @@ func TestRequestProcessing(t *testing.T) {
 		}
 	})
 }
+
+func TestInvalidIDsAreRejected(t *testing.T) {
+	svc := media.NewService(newFakeRepo(), fakeStore{exists: true}, time.Minute)
+	ctx := context.Background()
+
+	if _, err := svc.Get(ctx, "not-a-uuid"); !errors.Is(err, media.ErrInvalidID) {
+		t.Fatalf("Get: got %v, want ErrInvalidID", err)
+	}
+	if _, err := svc.RequestProcessing(ctx, "not-a-uuid"); !errors.Is(err, media.ErrInvalidID) {
+		t.Fatalf("RequestProcessing: got %v, want ErrInvalidID", err)
+	}
+}

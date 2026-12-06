@@ -1,0 +1,296 @@
+openapi: 3.1.0
+
+info:
+  title: Kal media service
+  version: 0.1.0
+  summary: Photo and video uploads for knitting meetups (kals).
+  description: |
+    Contract between the Python backend (the only client) and this service.
+
+    Typical flow:
+
+    1. `POST /media` registers a file under an ID chosen by the caller and returns a presigned `upload_url`.
+    2. The uploader `PUT`s the file straight to object storage.
+    3. `POST /media/{id}/process` queues it once the file is there. Safe to repeat, so a cron can retry it.
+    4. The worker processes it and reports the result by webhook; `GET /media/{id}` always has the answer.
+
+    Media moves through `awaiting_upload`, `queued`, `processing`, then `ready` or `failed`.
+  license:
+    name: All rights reserved
+    identifier: LicenseRef-All-Rights-Reserved
+  contact:
+    name: laurabcn
+    url: https://github.com/laurabcn/kal-media-service
+
+servers:
+  - url: http://localhost:8081
+    description: Local Docker Compose stack
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: media
+    description: Register, process and query media.
+  - name: health
+    description: Liveness probe.
+
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: Liveness check
+      security: []
+      responses:
+        '200':
+          description: The service is up.
+
+  /media:
+    post:
+      tags: [media]
+      operationId: registerMedia
+      summary: Register a file and get an upload URL
+      description: |
+        Idempotent on `id`: repeating the call returns the current state of the same media.
+        An `upload_url` is returned only while the status is `awaiting_upload`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterMediaRequest'
+      responses:
+        '200':
+          description: The media is registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Media'
+              examples:
+                awaitingUpload:
+                  summary: First call
+                  value:
+                    id: 0b6b5f6e-3a55-4b43-9d3c-2f8f1f0f6a11
+                    kind: image
+                    content_type: image/jpeg
+                    status: awaiting_upload
+                    upload_url: http://localhost:9000/kal-media/originals/0b6b5f6e-3a55-4b43-9d3c-2f8f1f0f6a11?X-Amz-Signature=...
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnsupportedType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /media/{id}:
+    get:
+      tags: [media]
+      operationId: getMedia
+      summary: Get the status of a media item
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+      responses:
+        '200':
+          description: Current state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Media'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /media/{id}/process:
+    post:
+      tags: [media]
+      operationId: processMedia
+      summary: Queue a media item for processing
+      description: |
+        Call it after the upload, or again later to retry. Items in `awaiting_upload` or `failed`
+        are moved to `queued` (resetting their attempts); items in any other state are returned unchanged.
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+      responses:
+        '202':
+          description: Accepted. The body shows the current state, usually `queued`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Media'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The file is not in object storage yet. Upload it, then call again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+webhooks:
+  mediaFinished:
+    post:
+      tags: [media]
+      operationId: onMediaFinished
+      summary: A media item reached a final state
+      description: |
+        Sent by the worker to `WEBHOOK_URL` when an item becomes `ready` or `failed`.
+        Delivery is best effort and is not retried; `GET /media/{id}` remains the source of truth.
+
+        Verify `X-Kal-Signature` before trusting the call: it is `sha256=` followed by the hex
+        HMAC-SHA256 of the raw request body, keyed with `WEBHOOK_SECRET`.
+      security: []
+      parameters:
+        - name: X-Kal-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^sha256=[0-9a-f]{64}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookPayload'
+      responses:
+        '200':
+          description: Any 2xx marks the delivery as successful. Other codes are logged by the worker.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Shared API key (`API_KEY`) known to this service and the Python backend.
+
+  parameters:
+    MediaId:
+      name: id
+      in: path
+      required: true
+      description: The UUID the caller chose when registering the media.
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    MediaStatus:
+      type: string
+      enum: [awaiting_upload, queued, processing, ready, failed]
+
+    MediaKind:
+      type: string
+      enum: [image, video]
+
+    ContentType:
+      type: string
+      enum:
+        - image/jpeg
+        - image/png
+        - image/webp
+        - image/heic
+        - video/mp4
+        - video/quicktime
+        - video/webm
+
+    RegisterMediaRequest:
+      type: object
+      additionalProperties: false
+      required: [id, content_type]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Chosen by the caller. Lowercase UUID.
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        content_type:
+          $ref: '#/components/schemas/ContentType'
+
+    Media:
+      type: object
+      required: [id, kind, content_type, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/MediaKind'
+        content_type:
+          $ref: '#/components/schemas/ContentType'
+        status:
+          $ref: '#/components/schemas/MediaStatus'
+        error:
+          type: string
+          description: Last processing error. Present only when there is one.
+        upload_url:
+          type: string
+          format: uri
+          description: Presigned URL to `PUT` the file to, with the same `Content-Type`. Present only while `awaiting_upload`; valid for 15 minutes.
+
+    WebhookPayload:
+      type: object
+      required: [id, kind, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/MediaKind'
+        status:
+          type: string
+          enum: [ready, failed]
+        error:
+          type: string
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+  responses:
+    BadRequest:
+      description: Malformed JSON body or an `id` that is not a UUID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing or invalid API key.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No media with that ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedType:
+      description: The content type is not supported.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

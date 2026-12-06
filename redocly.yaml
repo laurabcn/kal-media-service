@@ -1,0 +1,11 @@
+# recommended-strict turns every warning into an error, so CI fails on them.
+extends:
+  - recommended-strict
+
+rules:
+  # The license is a custom all-rights-reserved notice, not an SPDX one.
+  info-license-strict: off
+  # /healthz has no client errors to document.
+  operation-4xx-response: off
+  # The only server listed is the local development stack, on purpose.
+  no-server-example.com: off
