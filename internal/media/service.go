@@ -1,0 +1,75 @@
+package media
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+type Service struct {
+	repo      Repository
+	store     Storage
+	uploadTTL time.Duration
+}
+
+func NewService(repo Repository, store Storage, uploadTTL time.Duration) *Service {
+	return &Service{repo: repo, store: store, uploadTTL: uploadTTL}
+}
+
+// Register creates the media record (once) and, while the file is still
+// awaited, returns a presigned URL the client can PUT the file to.
+// Calling it again with the same id is safe and returns the same state.
+func (s *Service) Register(ctx context.Context, id, contentType string) (Media, string, error) {
+	if !uuidRe.MatchString(id) {
+		return Media{}, "", ErrInvalidID
+	}
+	kind, err := KindFromContentType(contentType)
+	if err != nil {
+		return Media{}, "", err
+	}
+
+	m, err := s.repo.Create(ctx, Media{
+		ID:          id,
+		Kind:        kind,
+		ContentType: contentType,
+		ObjectKey:   "originals/" + id,
+	})
+	if err != nil {
+		return Media{}, "", fmt.Errorf("create media: %w", err)
+	}
+	if m.Status != StatusAwaitingUpload {
+		return m, "", nil
+	}
+
+	url, err := s.store.PresignUpload(ctx, m.ObjectKey, m.ContentType, s.uploadTTL)
+	if err != nil {
+		return Media{}, "", fmt.Errorf("presign upload: %w", err)
+	}
+	return m, url, nil
+}
+
+// RequestProcessing queues the media for processing once the file is in the
+// store. It is what the Python cron calls after an upload, or again later to
+// retry a failed item. Safe to call repeatedly.
+func (s *Service) RequestProcessing(ctx context.Context, id string) (Media, error) {
+	m, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return Media{}, err
+	}
+	if m.Status != StatusAwaitingUpload && m.Status != StatusFailed {
+		return m, nil
+	}
+
+	ok, err := s.store.Exists(ctx, m.ObjectKey)
+	if err != nil {
+		return Media{}, fmt.Errorf("check upload: %w", err)
+	}
+	if !ok {
+		return Media{}, ErrNotUploaded
+	}
+	return s.repo.Enqueue(ctx, id)
+}
+
+func (s *Service) Get(ctx context.Context, id string) (Media, error) {
+	return s.repo.Get(ctx, id)
+}

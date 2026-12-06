@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: kal
+      POSTGRES_PASSWORD: kal
+      POSTGRES_DB: kal
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs only on first start of an empty volume. Use a migration tool (goose) later.
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kal"]
+      interval: 3s
+      retries: 20
+
+  # Local S3-compatible store (MinIO no longer publishes public images).
+  s3:
+    image: rustfs/rustfs
+    environment:
+      RUSTFS_ACCESS_KEY: kalkal
+      RUSTFS_SECRET_KEY: kalkalkal
+    ports: ["9000:9000", "9001:9001"]
+    volumes:
+      - s3data:/data
+
+  s3-init:
+    image: amazon/aws-cli
+    depends_on: [s3]
+    restart: "no"
+    environment:
+      AWS_ACCESS_KEY_ID: kalkal
+      AWS_SECRET_ACCESS_KEY: kalkalkal
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: >
+      sh -c "until aws --endpoint-url http://s3:9000 s3 mb s3://kal-media || aws --endpoint-url http://s3:9000 s3 ls s3://kal-media; do sleep 1; done"
+
+  api:
+    build: { context: ., args: { TARGET: api } }
+    env_file: .env
+    ports: ["8081:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      s3-init: { condition: service_completed_successfully }
+
+  worker:
+    build: { context: ., args: { TARGET: worker } }
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      s3-init: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
+  s3data:
