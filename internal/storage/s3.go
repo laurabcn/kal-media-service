@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"kal/internal/config"
@@ -38,6 +39,7 @@ func NewS3(ctx context.Context, cfg config.S3) (*S3, error) {
 			o.UsePathStyle = cfg.PathStyle
 			// Non-AWS stores reject the default checksum headers on presigned PUTs.
 			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+			o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 		})
 	}
 
@@ -73,4 +75,41 @@ func (s *S3) Exists(ctx context.Context, key string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+func (s *S3) PresignDownload(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	req, err := s.presign.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
+}
+
+// Download streams the object into dst.
+func (s *S3) Download(ctx context.Context, key string, dst io.Writer) error {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Body.Close() }()
+	_, err = io.Copy(dst, out.Body)
+	return err
+}
+
+// Upload stores body under key. It takes a ReadSeeker so the SDK can learn the
+// length and sign the request, which S3-compatible stores require.
+func (s *S3) Upload(ctx context.Context, key, contentType string, body io.ReadSeeker) error {
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(s.bucket),
+		Key:         aws.String(key),
+		ContentType: aws.String(contentType),
+		Body:        body,
+	})
+	return err
 }

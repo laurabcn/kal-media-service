@@ -44,13 +44,22 @@ type mediaResponse struct {
 	Status      media.Status `json:"status"`
 	Error       string       `json:"error,omitempty"`
 	UploadURL   string       `json:"upload_url,omitempty"`
+	// Thumbnails maps a variant name ("small", "large") to a time-limited URL.
+	// Present only for images that are ready.
+	Thumbnails map[string]string `json:"thumbnails,omitempty"`
 }
 
-func toResponse(m media.Media, uploadURL string) mediaResponse {
-	return mediaResponse{
-		ID: m.ID, Kind: m.Kind, ContentType: m.ContentType,
-		Status: m.Status, Error: m.LastError, UploadURL: uploadURL,
+// respond writes m as JSON, adding thumbnail URLs when there are any.
+func (s *Server) respond(w http.ResponseWriter, r *http.Request, status int, m media.Media, uploadURL string) {
+	thumbs, err := s.Media.ThumbnailURLs(r.Context(), m)
+	if err != nil {
+		s.fail(w, err)
+		return
 	}
+	writeJSON(w, status, mediaResponse{
+		ID: m.ID, Kind: m.Kind, ContentType: m.ContentType,
+		Status: m.Status, Error: m.LastError, UploadURL: uploadURL, Thumbnails: thumbs,
+	})
 }
 
 // POST /media {"id": "<uuid>", "content_type": "image/jpeg"}
@@ -70,7 +79,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toResponse(m, url))
+	s.respond(w, r, http.StatusOK, m, url)
 }
 
 // GET /media/{id}
@@ -80,7 +89,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toResponse(m, ""))
+	s.respond(w, r, http.StatusOK, m, "")
 }
 
 // POST /media/{id}/process: call after the upload, or again later to retry.
@@ -90,7 +99,7 @@ func (s *Server) process(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, toResponse(m, ""))
+	s.respond(w, r, http.StatusAccepted, m, "")
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {

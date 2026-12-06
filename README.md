@@ -27,7 +27,7 @@ sequenceDiagram
     A->>S: HEAD object (is it really there?)
     A->>D: status = queued
     W->>D: claim job (FOR UPDATE SKIP LOCKED)
-    W->>S: process file
+    W->>S: download original, upload WebP thumbnails
     W->>D: status = ready / failed
     W-->>P: signed webhook (optional)
     P->>A: GET /media/{id} (fallback polling)
@@ -43,6 +43,8 @@ Media moves through `awaiting_upload → queued → processing → ready | faile
 - **Webhooks are an optimisation, not the source of truth.** The worker POSTs the result with an HMAC-SHA256 signature (`X-Kal-Signature`), but a lost webhook loses nothing: the status endpoint always has the answer.
 - **Lightweight DDD, no CQRS.** `internal/media` holds the domain and use cases and depends only on two small interfaces (`Repository`, `Storage`) defined where they are used. Postgres, S3, HTTP and the webhook are adapters around it. CQRS or event sourcing would add ceremony for no benefit at this size.
 - **Service-to-service auth only.** A shared API key, compared in constant time. There are no user sessions because this service never sees users.
+- **Thumbnails via libvips, not cgo.** The worker shells out to `vipsthumbnail`: the Go build stays static (`CGO_ENABLED=0`), JPEGs are decoded with shrink-on-load so memory stays low, and HEIC works through libheif. Each image gets two WebP renditions (`small` 320 px, `large` 1280 px) that are never enlarged, upright according to EXIF orientation, and **stripped of all metadata**, including GPS location, so they are safe to show to other attendees.
+- **Untrusted files, handled defensively.** Uploads are decoded in the worker container only, as a non-root user, with `VIPS_BLOCK_UNTRUSTED=1`, a 50 MiB cap and a job timeout. A file that libvips rejects fails once and immediately (`ErrUnprocessable`) instead of burning all its retries, and error messages never reveal server paths.
 - **Portable storage.** Any S3-compatible store works (DigitalOcean Spaces in production, a local one in Docker). Presigned URLs are signed for a separate public endpoint, so they work from outside the Docker network.
 
 ## Project layout
@@ -53,7 +55,8 @@ cmd/worker         background worker entry point
 internal/media     domain model, use cases, ports (interfaces)
 internal/httpapi   HTTP adapter (chi router, API-key middleware)
 internal/postgres  repository adapter (pgx)
-internal/storage   S3 adapter (presign + existence check)
+internal/storage   S3 adapter (presign, existence check, download/upload)
+internal/processing image thumbnails and per-kind dispatch
 internal/webhook   signed result notifications
 internal/worker    job loop with retries and graceful shutdown
 db/migrations      SQL schema
@@ -61,7 +64,7 @@ db/migrations      SQL schema
 
 ## Running it
 
-Requires Docker. Go itself is optional because all tooling runs in containers.
+Requires Docker. Go and libvips are optional locally because all tooling runs in containers.
 
 ```sh
 make up      # postgres + local S3 + api (http://localhost:8081) + worker
@@ -86,6 +89,7 @@ curl -X PUT -H 'Content-Type: image/jpeg' --data-binary @photo.jpg '<upload_url>
 # 3. Ask for processing, then check the status
 curl -s -X POST -H "$H" localhost:8081/media/$ID/process
 curl -s -H "$H" localhost:8081/media/$ID
+# -> {"status":"ready", "thumbnails":{"small":"https://...","large":"https://..."}, ...}
 ```
 
 ## API
@@ -98,7 +102,7 @@ All routes except `/healthz` need `Authorization: Bearer <API_KEY>`.
 |---|---|
 | `POST /media` | Register a file (idempotent). Returns a presigned `upload_url` while the file is awaited. |
 | `POST /media/{id}/process` | Queue processing once uploaded. `409` if the file isn't in storage yet. Safe to repeat; also retries `failed` items. |
-| `GET /media/{id}` | Current status and last error. |
+| `GET /media/{id}` | Current status and last error. For a `ready` image it includes `thumbnails` (`small`, `large`): URLs valid for one hour. |
 | `GET /healthz` | Liveness. |
 
 Supported types: JPEG, PNG, WebP, HEIC, MP4, QuickTime, WebM.
@@ -109,10 +113,10 @@ See [`.env.example`](.env.example). For DigitalOcean Spaces, point `S3_ENDPOINT`
 
 ## Status and roadmap
 
-The pipeline (upload, queue, retries, webhooks) is complete and tested end to end. The worker currently logs instead of transforming files.
+Upload, queue, retries, webhooks and **image thumbnails** are complete and tested end to end. Videos are accepted and stored but not processed yet: they go straight to `ready` without renditions.
 
-- [ ] Image thumbnails and resizing (libvips)
-- [ ] Video transcoding and poster frames (ffmpeg)
+- [x] Image thumbnails (libvips, WebP, EXIF stripped)
+- [ ] Video poster frames and a web-friendly transcode (ffmpeg)
 - [ ] Integration tests against a real Postgres and S3
 - [ ] Migration tool (goose) instead of init scripts
 - [ ] Metrics and tracing (OpenTelemetry)

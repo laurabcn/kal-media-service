@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// DownloadTTL is how long the thumbnail URLs returned by the API stay valid.
+const DownloadTTL = time.Hour
+
 type Service struct {
 	repo      Repository
 	store     Storage
@@ -14,6 +17,23 @@ type Service struct {
 
 func NewService(repo Repository, store Storage, uploadTTL time.Duration) *Service {
 	return &Service{repo: repo, store: store, uploadTTL: uploadTTL}
+}
+
+// ThumbnailURLs returns time-limited URLs for the thumbnails of an image that
+// has finished processing, keyed by variant name. For anything else it returns nil.
+func (s *Service) ThumbnailURLs(ctx context.Context, m Media) (map[string]string, error) {
+	if m.Kind != KindImage || m.Status != StatusReady {
+		return nil, nil
+	}
+	urls := make(map[string]string, len(ThumbnailVariants))
+	for _, v := range ThumbnailVariants {
+		u, err := s.store.PresignDownload(ctx, ThumbnailKey(m.ID, v), DownloadTTL)
+		if err != nil {
+			return nil, fmt.Errorf("presign %s thumbnail: %w", v.Name, err)
+		}
+		urls[v.Name] = u
+	}
+	return urls, nil
 }
 
 // Register creates the media record (once) and, while the file is still

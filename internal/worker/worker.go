@@ -57,7 +57,11 @@ func (r *Runner) handle(ctx context.Context, m media.Media) {
 	var err error
 	if procErr := r.Processor.Process(jobCtx, m); procErr != nil {
 		log.Error("process media", "err", procErr)
-		final, err = r.Repo.Fail(context.WithoutCancel(ctx), m.ID, procErr.Error(), r.MaxAttempts)
+		maxAttempts := r.MaxAttempts
+		if errors.Is(procErr, media.ErrUnprocessable) {
+			maxAttempts = m.Attempts // this file will never work: give up now
+		}
+		final, err = r.Repo.Fail(context.WithoutCancel(ctx), m.ID, procErr.Error(), maxAttempts)
 	} else {
 		final, err = r.Repo.Complete(context.WithoutCancel(ctx), m.ID)
 	}
@@ -81,13 +85,4 @@ func sleep(ctx context.Context, d time.Duration) {
 	case <-ctx.Done():
 	case <-t.C:
 	}
-}
-
-// LogProcessor is a placeholder: it only logs. Replace it with the real
-// image/video processing (libvips, ffmpeg).
-type LogProcessor struct{ Log *slog.Logger }
-
-func (p LogProcessor) Process(_ context.Context, m media.Media) error {
-	p.Log.Info("TODO: process media", "media_id", m.ID, "kind", m.Kind, "key", m.ObjectKey)
-	return nil
 }

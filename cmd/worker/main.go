@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"kal/internal/config"
+	"kal/internal/media"
 	"kal/internal/postgres"
+	"kal/internal/processing"
+	"kal/internal/storage"
 	"kal/internal/webhook"
 	"kal/internal/worker"
 
@@ -39,10 +42,15 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	store, err := storage.NewS3(ctx, cfg.S3)
+	if err != nil {
+		return err
+	}
+
 	log.Info("worker started")
 	(&worker.Runner{
 		Repo:        postgres.NewRepository(pool),
-		Processor:   worker.LogProcessor{Log: log}, // TODO: real image/video processing
+		Processor:   processing.ByKind{media.KindImage: processing.Images{Store: store}}, // videos: not yet
 		Notifier:    webhook.New(cfg.WebhookURL, cfg.WebhookSecret),
 		Log:         log,
 		MaxAttempts: cfg.MaxAttempts,

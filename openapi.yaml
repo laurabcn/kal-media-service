@@ -240,6 +240,20 @@ components:
           type: string
           format: uri
           description: Presigned URL to `PUT` the file to, with the same `Content-Type`. Present only while `awaiting_upload`; valid for 15 minutes.
+        thumbnails:
+          type: object
+          description: |
+            WebP thumbnails of an image that is `ready`, keyed by variant. `small` fits in 320x320 and
+            `large` in 1280x1280 pixels; smaller originals are not enlarged. Metadata such as EXIF
+            location is stripped. The URLs expire after one hour: request the media again for fresh ones.
+            Absent for videos and for images that are not ready.
+          properties:
+            small:
+              type: string
+              format: uri
+            large:
+              type: string
+              format: uri
 
     WebhookPayload:
       type: object

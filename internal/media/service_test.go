@@ -55,6 +55,10 @@ func (s fakeStore) PresignUpload(_ context.Context, key, _ string, _ time.Durati
 	return "https://store.example/" + key, nil
 }
 
+func (s fakeStore) PresignDownload(_ context.Context, key string, _ time.Duration) (string, error) {
+	return "https://store.example/get/" + key, nil
+}
+
 func (s fakeStore) Exists(context.Context, string) (bool, error) { return s.exists, nil }
 
 func TestRegister(t *testing.T) {
@@ -125,5 +129,28 @@ func TestInvalidIDsAreRejected(t *testing.T) {
 	}
 	if _, err := svc.RequestProcessing(ctx, "not-a-uuid"); !errors.Is(err, media.ErrInvalidID) {
 		t.Fatalf("RequestProcessing: got %v, want ErrInvalidID", err)
+	}
+}
+
+func TestThumbnailURLs(t *testing.T) {
+	svc := media.NewService(newFakeRepo(), fakeStore{}, time.Minute)
+	ctx := context.Background()
+
+	ready := media.Media{ID: testID, Kind: media.KindImage, Status: media.StatusReady}
+	urls, err := svc.ThumbnailURLs(ctx, ready)
+	if err != nil || len(urls) != len(media.ThumbnailVariants) {
+		t.Fatalf("ready image: urls=%v err=%v", urls, err)
+	}
+	if got, want := urls["small"], "https://store.example/get/thumbnails/"+testID+"/small.webp"; got != want {
+		t.Fatalf("small url = %q, want %q", got, want)
+	}
+
+	for name, m := range map[string]media.Media{
+		"image not ready": {ID: testID, Kind: media.KindImage, Status: media.StatusQueued},
+		"video":           {ID: testID, Kind: media.KindVideo, Status: media.StatusReady},
+	} {
+		if urls, err := svc.ThumbnailURLs(ctx, m); err != nil || urls != nil {
+			t.Errorf("%s: urls=%v err=%v, want none", name, urls, err)
+		}
 	}
 }

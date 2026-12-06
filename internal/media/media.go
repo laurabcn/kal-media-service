@@ -32,6 +32,9 @@ var (
 	ErrUnsupportedType = errors.New("unsupported content type")
 	ErrNotUploaded     = errors.New("file has not been uploaded yet")
 	ErrNoWork          = errors.New("no media to process")
+	// ErrUnprocessable marks a file that can never be processed (corrupt,
+	// not really an image, too large). Retrying it would be pointless.
+	ErrUnprocessable = errors.New("file cannot be processed")
 )
 
 // Media is one uploaded photo or video. The ID is chosen by the caller (the
@@ -68,7 +71,26 @@ type Repository interface {
 // Storage is the object store (S3 / DigitalOcean Spaces). Implemented by internal/storage.
 type Storage interface {
 	PresignUpload(ctx context.Context, key, contentType string, ttl time.Duration) (string, error)
+	PresignDownload(ctx context.Context, key string, ttl time.Duration) (string, error)
 	Exists(ctx context.Context, key string) (bool, error)
+}
+
+// Variant is a derived rendition of an image.
+type Variant struct {
+	Name    string
+	MaxSide int // longest side in pixels; images are never enlarged
+}
+
+// ThumbnailVariants are generated for every image, in this order.
+var ThumbnailVariants = []Variant{
+	{Name: "small", MaxSide: 320},
+	{Name: "large", MaxSide: 1280},
+}
+
+// ThumbnailKey is where a thumbnail lives in the object store. The key is
+// deterministic, so reprocessing overwrites it and the API needs no extra state.
+func ThumbnailKey(id string, v Variant) string {
+	return "thumbnails/" + id + "/" + v.Name + ".webp"
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
