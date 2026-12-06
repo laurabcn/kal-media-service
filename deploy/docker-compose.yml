@@ -1,0 +1,62 @@
+# Production stack for a single Droplet: Caddy (HTTPS) -> API, plus worker and Postgres.
+# Files live in DigitalOcean Spaces. Postgres and the API are not published to the internet:
+# only Caddy listens (80 and 443).
+#
+#   cp .env.example .env   # fill it in, see README.md
+#   docker compose up -d --build
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+
+  api:
+    build: { context: .., args: { TARGET: api } }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://kal:${POSTGRES_PASSWORD}@postgres:5432/kal?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 256m
+
+  worker:
+    build: { context: .., args: { TARGET: worker } }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://kal:${POSTGRES_PASSWORD}@postgres:5432/kal?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+    # ffmpeg decodes untrusted uploads: cap what it can take from the host.
+    mem_limit: 1g
+    cpus: 1.0
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: kal
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Applied only when the volume is empty (first start).
+      - ../db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kal"]
+      interval: 5s
+      retries: 20
+    mem_limit: 512m
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

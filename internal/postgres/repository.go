@@ -86,7 +86,7 @@ func (r *Repository) ClaimNext(ctx context.Context, staleAfter time.Duration) (m
 func (r *Repository) Complete(ctx context.Context, id string) (media.Media, error) {
 	return scan(r.pool.QueryRow(ctx,
 		`UPDATE media SET status = 'ready', last_error = '', updated_at = now()
-		  WHERE id = $1 RETURNING `+cols, id))
+		  WHERE id = $1 AND status = 'processing' RETURNING `+cols, id))
 }
 
 func (r *Repository) Fail(ctx context.Context, id, reason string, maxAttempts int) (media.Media, error) {
@@ -96,5 +96,16 @@ func (r *Repository) Fail(ctx context.Context, id, reason string, maxAttempts in
 		        last_error = $2,
 		        run_after = now() + make_interval(secs => attempts * 30),
 		        updated_at = now()
-		  WHERE id = $1 RETURNING `+cols, id, reason, maxAttempts))
+		  WHERE id = $1 AND status = 'processing' RETURNING `+cols, id, reason, maxAttempts))
+}
+
+func (r *Repository) MarkDeleting(ctx context.Context, id string) (media.Media, error) {
+	return scan(r.pool.QueryRow(ctx,
+		`UPDATE media SET status = 'deleting', updated_at = now()
+		  WHERE id = $1 RETURNING `+cols, id))
+}
+
+func (r *Repository) Delete(ctx context.Context, id string) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM media WHERE id = $1 AND status = 'deleting'`, id)
+	return err
 }

@@ -113,3 +113,18 @@ func (s *S3) Upload(ctx context.Context, key, contentType string, body io.ReadSe
 	})
 	return err
 }
+
+// Delete removes the objects one by one. DeleteObject answers success for a
+// key that does not exist, and unlike the batch call it needs no checksum
+// headers that some S3-compatible stores do not accept.
+func (s *S3) Delete(ctx context.Context, keys ...string) error {
+	for _, key := range keys {
+		if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(s.bucket),
+			Key:    aws.String(key),
+		}); err != nil {
+			return fmt.Errorf("delete %s: %w", key, err)
+		}
+	}
+	return nil
+}

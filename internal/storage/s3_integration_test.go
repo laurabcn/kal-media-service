@@ -135,3 +135,36 @@ func TestPresignedUploadIsBoundToItsContentType(t *testing.T) {
 		t.Fatal("the store accepted a different content type than the one that was signed")
 	}
 }
+
+func TestDeleteRemovesObjectsAndIgnoresMissingOnes(t *testing.T) {
+	store := testutil.NewStore(t)
+	ctx := context.Background()
+	prefix := "it/" + testutil.NewID() + "/"
+	keys := []string{prefix + "a", prefix + "b", prefix + "c"}
+	for _, k := range keys {
+		if err := store.Upload(ctx, k, "text/plain", bytes.NewReader([]byte("x"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Mixing real and missing keys must succeed: cleanup does not know how far processing got.
+	if err := store.Delete(ctx, append(keys[:2:2], prefix+"never-existed")...); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	for i, k := range keys {
+		ok, err := store.Exists(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := i == 2; ok != want { // only the third was left alone
+			t.Errorf("Exists(%s) = %v, want %v", k, ok, want)
+		}
+	}
+
+	if err := store.Delete(ctx); err != nil {
+		t.Fatalf("Delete with no keys: %v", err)
+	}
+	if err := store.Delete(ctx, keys[0]); err != nil {
+		t.Fatalf("deleting the same key twice: %v", err)
+	}
+}

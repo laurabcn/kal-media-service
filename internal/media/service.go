@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -58,6 +59,9 @@ func (s *Service) Register(ctx context.Context, id, contentType string) (Media, 
 	if err != nil {
 		return Media{}, "", fmt.Errorf("create media: %w", err)
 	}
+	if m.Status == StatusDeleting {
+		return Media{}, "", ErrDeleting
+	}
 	if m.Status != StatusAwaitingUpload {
 		return m, "", nil
 	}
@@ -89,7 +93,7 @@ func (s *Service) RequestProcessing(ctx context.Context, id string) (Media, erro
 	if !uuidRe.MatchString(id) {
 		return Media{}, ErrInvalidID
 	}
-	m, err := s.repo.Get(ctx, id)
+	m, err := s.Get(ctx, id)
 	if err != nil {
 		return Media{}, err
 	}
@@ -107,9 +111,44 @@ func (s *Service) RequestProcessing(ctx context.Context, id string) (Media, erro
 	return s.repo.Enqueue(ctx, id)
 }
 
+// Get returns the media, or ErrNotFound if it does not exist or is being deleted.
 func (s *Service) Get(ctx context.Context, id string) (Media, error) {
 	if !uuidRe.MatchString(id) {
 		return Media{}, ErrInvalidID
 	}
-	return s.repo.Get(ctx, id)
+	m, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return Media{}, err
+	}
+	if m.Status == StatusDeleting {
+		return Media{}, ErrNotFound
+	}
+	return m, nil
+}
+
+// Delete removes a media item and all its files. It is idempotent: deleting
+// something that is already gone succeeds, so the caller can retry freely.
+//
+// The order matters. The item is first marked as deleting (hidden, and no
+// longer picked up by workers), then its files go, and only then its row. If
+// anything fails half way the row is still there, and repeating the call
+// finishes the job instead of leaving files nobody knows about.
+func (s *Service) Delete(ctx context.Context, id string) error {
+	if !uuidRe.MatchString(id) {
+		return ErrInvalidID
+	}
+	m, err := s.repo.MarkDeleting(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mark deleting: %w", err)
+	}
+	if err := s.store.Delete(ctx, ObjectKeys(m)...); err != nil {
+		return fmt.Errorf("delete files: %w", err)
+	}
+	if err := s.repo.Delete(ctx, id); err != nil {
+		return fmt.Errorf("delete record: %w", err)
+	}
+	return nil
 }

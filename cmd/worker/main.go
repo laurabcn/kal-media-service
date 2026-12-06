@@ -54,11 +54,13 @@ func run(log *slog.Logger) error {
 			media.KindImage: processing.Images{Store: store},
 			media.KindVideo: processing.Videos{Store: store},
 		},
-		Notifier:    webhook.New(cfg.WebhookURL, cfg.WebhookSecret),
-		Log:         log,
-		MaxAttempts: cfg.MaxAttempts,
-		PollEvery:   2 * time.Second,
-		JobTimeout:  10 * time.Minute,
+		Notifier:      webhook.New(cfg.WebhookURL, cfg.WebhookSecret),
+		Cleaner:       store,
+		KeepOriginals: cfg.KeepOriginals,
+		Log:           log,
+		MaxAttempts:   cfg.MaxAttempts,
+		PollEvery:     2 * time.Second,
+		JobTimeout:    10 * time.Minute,
 	}).Run(ctx)
 	return nil
 }

@@ -17,6 +17,8 @@ const (
 	StatusProcessing     Status = "processing"
 	StatusReady          Status = "ready"
 	StatusFailed         Status = "failed"
+	// StatusDeleting is internal: the item is being removed and clients see it as gone.
+	StatusDeleting Status = "deleting"
 )
 
 type Kind string
@@ -32,6 +34,7 @@ var (
 	ErrUnsupportedType = errors.New("unsupported content type")
 	ErrNotUploaded     = errors.New("file has not been uploaded yet")
 	ErrNoWork          = errors.New("no media to process")
+	ErrDeleting        = errors.New("media is being deleted")
 	// ErrUnprocessable marks a file that can never be processed (corrupt,
 	// not really an image, too large). Retrying it would be pointless.
 	ErrUnprocessable = errors.New("file cannot be processed")
@@ -62,10 +65,19 @@ type Repository interface {
 	// ClaimNext atomically takes one queued item (or one stuck in
 	// processing for longer than staleAfter). Returns ErrNoWork if none.
 	ClaimNext(ctx context.Context, staleAfter time.Duration) (Media, error)
+	// Complete and Fail only act on an item that is still processing. If it was
+	// deleted in the meantime they return ErrNotFound, which tells the worker to
+	// throw away what it produced.
 	Complete(ctx context.Context, id string) (Media, error)
 	// Fail records an error: the item is requeued with a backoff, or marked
 	// failed once it has used maxAttempts.
 	Fail(ctx context.Context, id, reason string, maxAttempts int) (Media, error)
+	// MarkDeleting hides the item and stops workers from taking it. It is safe
+	// to call again; ErrNotFound if there is no such item.
+	MarkDeleting(ctx context.Context, id string) (Media, error)
+	// Delete removes the row of an item marked as deleting. Deleting what is
+	// already gone is not an error.
+	Delete(ctx context.Context, id string) error
 }
 
 // Storage is the object store (S3 / DigitalOcean Spaces). Implemented by internal/storage.
@@ -73,6 +85,8 @@ type Storage interface {
 	PresignUpload(ctx context.Context, key, contentType string, ttl time.Duration) (string, error)
 	PresignDownload(ctx context.Context, key string, ttl time.Duration) (string, error)
 	Exists(ctx context.Context, key string) (bool, error)
+	// Delete removes objects. A key that does not exist is not an error.
+	Delete(ctx context.Context, keys ...string) error
 }
 
 // Variant is a derived rendition of an image.
@@ -91,6 +105,20 @@ var ThumbnailVariants = []Variant{
 // deterministic, so reprocessing overwrites it and the API needs no extra state.
 func ThumbnailKey(id string, v Variant) string {
 	return "thumbnails/" + id + "/" + v.Name + ".webp"
+}
+
+// ObjectKeys lists every object that can exist for m: the original and all
+// renditions. Deleting a key that was never written is harmless, so cleanup
+// can use the full list without knowing how far processing got.
+func ObjectKeys(m Media) []string {
+	keys := []string{m.ObjectKey}
+	for _, v := range ThumbnailVariants {
+		keys = append(keys, ThumbnailKey(m.ID, v))
+	}
+	if m.Kind == KindVideo {
+		keys = append(keys, VideoKey(m.ID))
+	}
+	return keys
 }
 
 // VideoKey is where the web rendition of a video lives in the object store.

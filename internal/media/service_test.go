@@ -39,6 +39,23 @@ func (r *fakeRepo) Enqueue(_ context.Context, id string) (media.Media, error) {
 	return m, nil
 }
 
+func (r *fakeRepo) MarkDeleting(_ context.Context, id string) (media.Media, error) {
+	m, ok := r.items[id]
+	if !ok {
+		return media.Media{}, media.ErrNotFound
+	}
+	m.Status = media.StatusDeleting
+	r.items[id] = m
+	return m, nil
+}
+
+func (r *fakeRepo) Delete(_ context.Context, id string) error {
+	if r.items[id].Status == media.StatusDeleting {
+		delete(r.items, id)
+	}
+	return nil
+}
+
 func (r *fakeRepo) ClaimNext(context.Context, time.Duration) (media.Media, error) {
 	return media.Media{}, media.ErrNoWork
 }
@@ -58,6 +75,8 @@ func (s fakeStore) PresignUpload(_ context.Context, key, _ string, _ time.Durati
 func (s fakeStore) PresignDownload(_ context.Context, key string, _ time.Duration) (string, error) {
 	return "https://store.example/get/" + key, nil
 }
+
+func (s fakeStore) Delete(context.Context, ...string) error { return nil }
 
 func (s fakeStore) Exists(context.Context, string) (bool, error) { return s.exists, nil }
 
@@ -174,4 +193,97 @@ func TestVideoURL(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want none", name, u, err)
 		}
 	}
+}
+
+// recStore remembers what was deleted, and can be made to fail.
+type recStore struct {
+	fakeStore
+	deleted []string
+	err     error
+}
+
+func (s *recStore) Delete(_ context.Context, keys ...string) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.deleted = append(s.deleted, keys...)
+	return nil
+}
+
+func TestDelete(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("rejects an id that is not a UUID", func(t *testing.T) {
+		svc := media.NewService(newFakeRepo(), &recStore{}, time.Minute)
+		if err := svc.Delete(ctx, "nope"); !errors.Is(err, media.ErrInvalidID) {
+			t.Fatalf("got %v, want ErrInvalidID", err)
+		}
+	})
+
+	t.Run("deleting what does not exist succeeds and touches nothing", func(t *testing.T) {
+		store := &recStore{}
+		svc := media.NewService(newFakeRepo(), store, time.Minute)
+		if err := svc.Delete(ctx, testID); err != nil || len(store.deleted) != 0 {
+			t.Fatalf("err=%v deleted=%v, want success and no deletions", err, store.deleted)
+		}
+	})
+
+	t.Run("removes every file and then the record", func(t *testing.T) {
+		repo, store := newFakeRepo(), &recStore{fakeStore: fakeStore{exists: true}}
+		svc := media.NewService(repo, store, time.Minute)
+		m, _, err := svc.Register(ctx, testID, "video/mp4")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := svc.Delete(ctx, testID); err != nil {
+			t.Fatal(err)
+		}
+		want := media.ObjectKeys(m)
+		if len(store.deleted) != len(want) {
+			t.Fatalf("deleted %v, want %v", store.deleted, want)
+		}
+		for i := range want {
+			if store.deleted[i] != want[i] {
+				t.Fatalf("deleted %v, want %v", store.deleted, want)
+			}
+		}
+		if _, err := svc.Get(ctx, testID); !errors.Is(err, media.ErrNotFound) {
+			t.Fatalf("Get after delete: %v, want ErrNotFound", err)
+		}
+		if err := svc.Delete(ctx, testID); err != nil { // and again
+			t.Fatalf("second delete: %v", err)
+		}
+	})
+
+	t.Run("a failure leaves a hidden record so that retrying finishes the job", func(t *testing.T) {
+		repo, store := newFakeRepo(), &recStore{err: errors.New("store is down")}
+		svc := media.NewService(repo, store, time.Minute)
+		if _, _, err := svc.Register(ctx, testID, "image/jpeg"); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := svc.Delete(ctx, testID); err == nil {
+			t.Fatal("expected the store failure to be reported")
+		}
+		// Hidden from clients while it is half deleted...
+		if _, err := svc.Get(ctx, testID); !errors.Is(err, media.ErrNotFound) {
+			t.Errorf("Get: %v, want ErrNotFound", err)
+		}
+		if _, err := svc.RequestProcessing(ctx, testID); !errors.Is(err, media.ErrNotFound) {
+			t.Errorf("RequestProcessing: %v, want ErrNotFound", err)
+		}
+		// ... and it cannot be quietly re-registered.
+		if _, _, err := svc.Register(ctx, testID, "image/jpeg"); !errors.Is(err, media.ErrDeleting) {
+			t.Errorf("Register: %v, want ErrDeleting", err)
+		}
+
+		store.err = nil
+		if err := svc.Delete(ctx, testID); err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+		if len(repo.items) != 0 {
+			t.Fatalf("record still there after the retry: %v", repo.items)
+		}
+	})
 }

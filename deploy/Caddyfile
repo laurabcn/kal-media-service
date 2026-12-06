@@ -1,0 +1,10 @@
+{$DOMAIN} {
+	encode zstd gzip
+
+	# The API only takes small JSON bodies; files go straight to Spaces.
+	request_body {
+		max_size 1MB
+	}
+
+	reverse_proxy api:8080
+}

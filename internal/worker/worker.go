@@ -21,14 +21,25 @@ type Notifier interface {
 	Notify(ctx context.Context, m media.Media) error
 }
 
+// Cleaner removes objects from the store.
+type Cleaner interface {
+	Delete(ctx context.Context, keys ...string) error
+}
+
 type Runner struct {
-	Repo        media.Repository
-	Processor   Processor
-	Notifier    Notifier
-	Log         *slog.Logger
-	MaxAttempts int
-	PollEvery   time.Duration
-	JobTimeout  time.Duration
+	Repo      media.Repository
+	Processor Processor
+	Notifier  Notifier
+	// Cleaner removes the original once an item is ready (unless KeepOriginals),
+	// and whatever a worker wrote for an item that was deleted while it worked.
+	Cleaner Cleaner
+	// KeepOriginals keeps the uploaded file after processing. By default it is
+	// deleted: only the re-encoded renditions are ever served.
+	KeepOriginals bool
+	Log           *slog.Logger
+	MaxAttempts   int
+	PollEvery     time.Duration
+	JobTimeout    time.Duration
 }
 
 // Run blocks until ctx is cancelled.
@@ -65,11 +76,27 @@ func (r *Runner) handle(ctx context.Context, m media.Media) {
 	} else {
 		final, err = r.Repo.Complete(context.WithoutCancel(ctx), m.ID)
 	}
+	if errors.Is(err, media.ErrNotFound) {
+		// Deleted while we were working on it. Delete may already have swept
+		// the store before we wrote our output, so remove it again.
+		log.Info("media was deleted while processing; removing its files")
+		if cerr := r.Cleaner.Delete(context.WithoutCancel(ctx), media.ObjectKeys(m)...); cerr != nil {
+			log.Error("remove files of a deleted media", "err", cerr)
+		}
+		return
+	}
 	if err != nil {
 		log.Error("save result", "err", err)
 		return
 	}
 	log.Info("media processed", "status", final.Status)
+
+	// A failed item keeps its original: a retry needs it.
+	if final.Status == media.StatusReady && !r.KeepOriginals {
+		if err := r.Cleaner.Delete(context.WithoutCancel(ctx), m.ObjectKey); err != nil {
+			log.Warn("could not delete the original", "err", err)
+		}
+	}
 
 	if final.Status == media.StatusReady || final.Status == media.StatusFailed {
 		if err := r.Notifier.Notify(context.WithoutCancel(ctx), final); err != nil {

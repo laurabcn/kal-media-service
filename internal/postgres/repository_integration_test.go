@@ -261,7 +261,7 @@ func TestFailWithAttemptsAsLimitGivesUpAtOnce(t *testing.T) {
 }
 
 func TestComplete(t *testing.T) {
-	repo, _ := newRepo(t)
+	repo, pool := newRepo(t)
 	ctx := context.Background()
 
 	m := queued(t, repo)
@@ -271,6 +271,13 @@ func TestComplete(t *testing.T) {
 	if _, err := repo.Fail(ctx, m.ID, "transient", 5); err != nil {
 		t.Fatal(err)
 	}
+	// Retry: wait is over, a worker takes it again, and this time it works.
+	if _, err := pool.Exec(ctx, `UPDATE media SET run_after = now() WHERE id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ClaimNext(ctx, staleAfter); err != nil {
+		t.Fatal(err)
+	}
 	got, err := repo.Complete(ctx, m.ID)
 	if err != nil || got.Status != media.StatusReady || got.LastError != "" {
 		t.Fatalf("got %+v, %v; want ready with the old error cleared", got, err)
@@ -278,5 +285,84 @@ func TestComplete(t *testing.T) {
 
 	if _, err := repo.Complete(ctx, testutil.NewID()); !errors.Is(err, media.ErrNotFound) {
 		t.Fatalf("Complete unknown id: got %v, want ErrNotFound", err)
+	}
+	// Only an item being processed can be completed or failed.
+	if _, err := repo.Complete(ctx, m.ID); !errors.Is(err, media.ErrNotFound) {
+		t.Fatalf("Complete on a ready item: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestDeletingHidesItFromWorkersAndCannotBeUndone(t *testing.T) {
+	repo, pool := newRepo(t)
+	ctx := context.Background()
+
+	m := queued(t, repo)
+	if _, err := repo.ClaimNext(ctx, staleAfter); err != nil { // a worker is on it
+		t.Fatal(err)
+	}
+
+	got, err := repo.MarkDeleting(ctx, m.ID)
+	if err != nil || got.Status != media.StatusDeleting {
+		t.Fatalf("MarkDeleting: %+v, %v", got, err)
+	}
+	if again, err := repo.MarkDeleting(ctx, m.ID); err != nil || again.Status != media.StatusDeleting {
+		t.Fatalf("MarkDeleting is not repeatable: %+v, %v", again, err)
+	}
+
+	// The worker finishes after the fact: it must not bring the item back.
+	if _, err := repo.Complete(ctx, m.ID); !errors.Is(err, media.ErrNotFound) {
+		t.Errorf("Complete on a deleting item: got %v, want ErrNotFound", err)
+	}
+	if _, err := repo.Fail(ctx, m.ID, "boom", 5); !errors.Is(err, media.ErrNotFound) {
+		t.Errorf("Fail on a deleting item: got %v, want ErrNotFound", err)
+	}
+	if after, _ := repo.Get(ctx, m.ID); after.Status != media.StatusDeleting {
+		t.Errorf("status is %q after the worker finished, want it to stay deleting", after.Status)
+	}
+
+	// Not even a stale claim (a worker that died) may pick it up again.
+	if _, err := pool.Exec(ctx, `UPDATE media SET updated_at = now() - interval '1 hour' WHERE id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ClaimNext(ctx, staleAfter); !errors.Is(err, media.ErrNoWork) {
+		t.Errorf("a deleting item was claimed: %v", err)
+	}
+
+	if _, err := repo.MarkDeleting(ctx, testutil.NewID()); !errors.Is(err, media.ErrNotFound) {
+		t.Errorf("MarkDeleting unknown id: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestDelete(t *testing.T) {
+	repo, _ := newRepo(t)
+	ctx := context.Background()
+
+	keep, err := repo.Create(ctx, newMedia())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := queued(t, repo)
+
+	// Only an item already marked as deleting can be removed.
+	if err := repo.Delete(ctx, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Get(ctx, gone.ID); err != nil {
+		t.Fatalf("Delete removed an item that was not marked: %v", err)
+	}
+
+	if _, err := repo.MarkDeleting(ctx, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // and removing it twice is fine
+		if err := repo.Delete(ctx, gone.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.Get(ctx, gone.ID); !errors.Is(err, media.ErrNotFound) {
+		t.Fatalf("Get after Delete: got %v, want ErrNotFound", err)
+	}
+	if _, err := repo.Get(ctx, keep.ID); err != nil {
+		t.Fatalf("an unrelated item disappeared: %v", err)
 	}
 }

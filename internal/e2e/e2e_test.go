@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"kal/internal/media"
 	"kal/internal/postgres"
 	"kal/internal/processing"
+	"kal/internal/storage"
 	"kal/internal/testutil"
 	"kal/internal/webhook"
 	"kal/internal/worker"
@@ -82,6 +84,7 @@ func (h *hooks) forID(id string) []map[string]string {
 type harness struct {
 	api   *httptest.Server
 	repo  *postgres.Repository
+	store *storage.S3
 	hooks *hooks
 }
 
@@ -99,6 +102,12 @@ func requireTools(t *testing.T) {
 
 // start runs the real API and a real worker against a fresh database and the real store.
 func start(t *testing.T) *harness {
+	t.Helper()
+	return startWith(t, func(s *storage.S3) processing.Store { return s })
+}
+
+// startWith lets a test put something between the image processor and the store.
+func startWith(t *testing.T, imageStore func(*storage.S3) processing.Store) *harness {
 	t.Helper()
 	requireTools(t)
 
@@ -125,10 +134,11 @@ func start(t *testing.T) *harness {
 		(&worker.Runner{
 			Repo: repo,
 			Processor: processing.ByKind{
-				media.KindImage: processing.Images{Store: store},
+				media.KindImage: processing.Images{Store: imageStore(store)},
 				media.KindVideo: processing.Videos{Store: store},
 			},
 			Notifier:    webhook.New(hookSrv.URL, webhookSecret),
+			Cleaner:     store,
 			Log:         log,
 			MaxAttempts: 3,
 			PollEvery:   50 * time.Millisecond,
@@ -140,7 +150,7 @@ func start(t *testing.T) *harness {
 		<-done
 	})
 
-	return &harness{api: api, repo: repo, hooks: rec}
+	return &harness{api: api, repo: repo, store: store, hooks: rec}
 }
 
 // call sends a request to the API; key "" omits authentication.
@@ -282,6 +292,40 @@ func pngBytes(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// exists asks the real store whether an object is there.
+func (h *harness) exists(t *testing.T, key string) bool {
+	t.Helper()
+	ok, err := h.store.Exists(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// register + upload + ask for processing, for tests that only care about what happens next.
+func (h *harness) submitPhoto(t *testing.T, id string) {
+	t.Helper()
+	url := h.register(t, id, "image/jpeg")
+	upload(t, url, "image/jpeg", jpegBytes(t, 1200, 800))
+	if status, _ := h.do(t, http.MethodPost, "/media/"+id+"/process", nil); status != http.StatusAccepted {
+		t.Fatalf("process answered %d", status)
+	}
+}
+
+func statusOf(t *testing.T, url string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
 
 // eventually waits for a condition that depends on an asynchronous webhook.
@@ -432,6 +476,9 @@ func TestBrokenUploadFailsOnceAndCanBeRetried(t *testing.T) {
 	if m.Attempts != 1 {
 		t.Errorf("a corrupt file used %d attempts, want 1 (retrying cannot help)", m.Attempts)
 	}
+	if !h.exists(t, m.ObjectKey) {
+		t.Error("the original of a failed item was deleted, but a retry needs it")
+	}
 	eventually(t, "the failure webhook", func() bool { return len(h.hooks.forID(id)) > 0 })
 	if got := h.hooks.forID(id)[0]; got["status"] != "failed" || got["error"] == "" {
 		t.Errorf("webhook = %v, want a failure with its reason", got)
@@ -470,6 +517,8 @@ func TestRequestsAreChecked(t *testing.T) {
 		{"process: unknown id", http.MethodPost, "/media/" + id + "/process", apiKey, nil, http.StatusNotFound},
 		{"register: unsupported type", http.MethodPost, "/media", apiKey, map[string]string{"id": id, "content_type": "application/pdf"}, http.StatusUnprocessableEntity},
 		{"register: id is not a UUID", http.MethodPost, "/media", apiKey, map[string]string{"id": "x", "content_type": "image/png"}, http.StatusBadRequest},
+		{"delete: no API key", http.MethodDelete, "/media/" + id, "", nil, http.StatusUnauthorized},
+		{"delete: id is not a UUID", http.MethodDelete, "/media/not-a-uuid", apiKey, nil, http.StatusBadRequest},
 		{"health needs no key", http.MethodGet, "/healthz", "", nil, http.StatusOK},
 	}
 	for _, tc := range tests {
@@ -478,5 +527,122 @@ func TestRequestsAreChecked(t *testing.T) {
 				t.Fatalf("got %d (%v), want %d", status, res, tc.want)
 			}
 		})
+	}
+}
+
+func TestOnlyTheRenditionsAreKeptOnceReady(t *testing.T) {
+	h := start(t)
+	id := testutil.NewID()
+	h.submitPhoto(t, id)
+	h.waitFor(t, id, "ready")
+
+	original := "originals/" + id
+	eventually(t, "the original to be deleted", func() bool { return !h.exists(t, original) })
+	for _, v := range media.ThumbnailVariants {
+		if !h.exists(t, media.ThumbnailKey(id, v)) {
+			t.Errorf("the %s thumbnail is missing", v.Name)
+		}
+	}
+}
+
+func TestDeleteRemovesEverythingAndIsRepeatable(t *testing.T) {
+	h := start(t)
+	id := testutil.NewID()
+	h.submitPhoto(t, id)
+	ready := h.waitFor(t, id, "ready")
+	smallURL := urlsOf(t, ready, "thumbnails")["small"]
+	if statusOf(t, smallURL) != http.StatusOK {
+		t.Fatal("the thumbnail should be reachable before the delete")
+	}
+
+	// Python does this for each photo when a kal is removed, and may repeat it.
+	for i := range 2 {
+		if status, _ := h.do(t, http.MethodDelete, "/media/"+id, nil); status != http.StatusNoContent {
+			t.Fatalf("delete #%d answered %d, want 204", i+1, status)
+		}
+	}
+	if status, _ := h.do(t, http.MethodGet, "/media/"+id, nil); status != http.StatusNotFound {
+		t.Errorf("GET after delete answered %d, want 404", status)
+	}
+	if status, _ := h.do(t, http.MethodPost, "/media/"+id+"/process", nil); status != http.StatusNotFound {
+		t.Errorf("process after delete answered %d, want 404", status)
+	}
+	for _, key := range media.ObjectKeys(media.Media{ID: id, Kind: media.KindImage, ObjectKey: "originals/" + id}) {
+		if h.exists(t, key) {
+			t.Errorf("%s is still in the store", key)
+		}
+	}
+	if statusOf(t, smallURL) == http.StatusOK {
+		t.Error("a thumbnail URL issued earlier still works after the delete")
+	}
+
+	// Deleting something that never existed is also fine.
+	if status, _ := h.do(t, http.MethodDelete, "/media/"+testutil.NewID(), nil); status != http.StatusNoContent {
+		t.Errorf("deleting an unknown id answered %d, want 204", status)
+	}
+
+	// The ID can be used again afterwards.
+	h.register(t, id, "image/jpeg")
+}
+
+// gatedStore stops the first upload until released, so a test can delete the
+// media at the moment the worker has read the original but not written anything.
+type gatedStore struct {
+	processing.Store
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+	uploads atomic.Int32
+}
+
+func (g *gatedStore) Upload(ctx context.Context, key, contentType string, body io.ReadSeeker) error {
+	g.once.Do(func() {
+		close(g.reached)
+		<-g.release
+	})
+	err := g.Store.Upload(ctx, key, contentType, body)
+	g.uploads.Add(1)
+	return err
+}
+
+// The dangerous race: the worker writes its thumbnails after the delete has
+// already swept the store. Nobody would ever remove them without the worker's
+// own cleanup.
+func TestDeleteWhileTheWorkerIsProcessingLeavesNothingBehind(t *testing.T) {
+	gate := &gatedStore{reached: make(chan struct{}), release: make(chan struct{})}
+	h := startWith(t, func(s *storage.S3) processing.Store {
+		gate.Store = s
+		return gate
+	})
+	id := testutil.NewID()
+	h.submitPhoto(t, id)
+
+	select {
+	case <-gate.reached:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the worker never got to uploading")
+	}
+	if status, _ := h.do(t, http.MethodDelete, "/media/"+id, nil); status != http.StatusNoContent {
+		t.Fatalf("delete answered %d", status)
+	}
+
+	close(gate.release) // now the worker writes its thumbnails into a store we already swept
+	eventually(t, "the worker to write both thumbnails", func() bool { return int(gate.uploads.Load()) == len(media.ThumbnailVariants) })
+
+	keys := media.ObjectKeys(media.Media{ID: id, Kind: media.KindImage, ObjectKey: "originals/" + id})
+	eventually(t, "the leftovers to be cleaned up", func() bool {
+		for _, k := range keys {
+			if h.exists(t, k) {
+				return false
+			}
+		}
+		return true
+	})
+	if _, err := h.repo.Get(context.Background(), id); err == nil {
+		t.Error("the record is still in the database")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := h.hooks.forID(id); len(got) != 0 {
+		t.Errorf("a deleted media produced webhooks: %v", got)
 	}
 }

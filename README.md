@@ -48,6 +48,7 @@ Each has a longer write-up, with the alternatives that were rejected, in [`docs/
 - **Thumbnails via libvips, not cgo.** The worker shells out to `vipsthumbnail`: the Go build stays static (`CGO_ENABLED=0`), JPEGs are decoded with shrink-on-load so memory stays low, and HEIC works through libheif. Each image gets two WebP renditions (`small` 320 px, `large` 1280 px) that are never enlarged, upright according to EXIF orientation, and **stripped of all metadata**, including GPS location, so they are safe to show to other attendees.
 - **Short, small videos on purpose.** Clips are limited to 30 seconds and 100 MiB, and re-encoded with ffmpeg to a deliberately low-quality web rendition: H.264/AAC MP4 fitting in 854 px at up to 30 fps, `+faststart` so playback begins before the download ends. A 6 s 1080p60 clip of 11.7 MB becomes 234 KB. Phone clips (landscape pixels plus a rotation flag) come out upright, and location/device metadata is removed. A poster frame goes through the same thumbnail pipeline as photos, so images and videos both expose `thumbnails`.
 - **Untrusted files, handled defensively.** Uploads are decoded in the worker container only, as a non-root user, with `VIPS_BLOCK_UNTRUSTED=1`, size and duration caps and a job timeout. ffmpeg is restricted to a whitelist of container formats and to the `file` protocol, so a crafted playlist cannot make it read other files or fetch URLs. A file that libvips or ffmpeg rejects fails once and immediately (`ErrUnprocessable`) instead of burning all its retries, whereas a crash or timeout is retried. Error messages never reveal server paths.
+- **The service owns the files, including their deletion.** Python links media to kals and users and calls `DELETE /media/{id}` for each item when one is removed; it never touches the bucket. Deleting is ordered (hide, remove files, remove record) so an interrupted call can be repeated, and a worker that finishes after a delete cleans up what it wrote. Once an item is ready the uploaded original is deleted too: only the re-encoded renditions are served.
 - **Portable storage.** Any S3-compatible store works (DigitalOcean Spaces in production, a local one in Docker). Presigned URLs are signed for a separate public endpoint, so they work from outside the Docker network.
 
 ## Project layout
@@ -84,6 +85,7 @@ Other targets: `make test`, `make test-integration`, `make vet`, `make lint`, `m
 - **Integration tests** (`make test-integration`) run against a real Postgres and a real S3-compatible store, behind the `integration` build tag. Each test gets its own database. They check that:
   - the queue never hands the same item to two workers (verified by removing `SKIP LOCKED` and watching the test fail: items were claimed up to five times);
   - presigned URLs work against a real store, are bound to their content type and expire;
+  - deleting while a worker is processing leaves nothing behind (the worker's cleanup is removed in a mutation and the test fails, and so does a version where a worker could bring a deleted item back to life);
   - the whole flow works with the real API and worker: register, upload, process, thumbnails and web video, signed webhook, a corrupt file that fails once and is later retried, and the request validation.
 
   Without the services they are skipped locally, but fail when `CI` is set, so a green build cannot mean "nothing ran".
@@ -117,6 +119,7 @@ All routes except `/healthz` need `Authorization: Bearer <API_KEY>`.
 |---|---|
 | `POST /media` | Register a file (idempotent). Returns a presigned `upload_url` while the file is awaited. |
 | `POST /media/{id}/process` | Queue processing once uploaded. `409` if the file isn't in storage yet. Safe to repeat; also retries `failed` items. |
+| `DELETE /media/{id}` | Delete the media and all its files. Idempotent (`204` even if already gone), so a cascade delete can be retried. |
 | `GET /media/{id}` | Current status and last error. Once `ready` it includes `thumbnails` (`small`, `large`) and, for videos, `video`: URLs valid for one hour. |
 | `GET /healthz` | Liveness. |
 

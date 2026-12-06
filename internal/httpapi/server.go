@@ -33,6 +33,7 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/media", s.register)
 		r.Get("/media/{id}", s.get)
 		r.Post("/media/{id}/process", s.process)
+		r.Delete("/media/{id}", s.delete)
 	})
 	return r
 }
@@ -109,8 +110,19 @@ func (s *Server) process(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, http.StatusAccepted, m, "")
 }
 
+// DELETE /media/{id}: removes the media and all its files. Idempotent.
+func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
+	if err := s.Media.Delete(r.Context(), chi.URLParam(r, "id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, media.ErrDeleting):
+		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, media.ErrInvalidID):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, media.ErrUnsupportedType):

@@ -1,0 +1,11 @@
+#cloud-config
+# First-boot setup of the Droplet: Docker and the code. Secrets are NOT in here;
+# they go into /opt/kal/deploy/.env afterwards, over SSH.
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+runcmd:
+  - systemctl enable --now docker
+  - git clone https://github.com/laurabcn/kal-media-service /opt/kal

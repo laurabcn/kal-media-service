@@ -26,6 +26,8 @@ type Config struct {
 	WebhookURL    string // optional: where the worker reports finished media
 	WebhookSecret string
 	MaxAttempts   int
+	// KeepOriginals keeps uploaded files after processing; by default they are deleted.
+	KeepOriginals bool
 }
 
 func Load() (Config, error) {
@@ -42,6 +44,7 @@ func Load() (Config, error) {
 			SecretKey:      os.Getenv("S3_SECRET_KEY"),
 			PathStyle:      env("S3_PATH_STYLE", "false") == "true",
 		},
+		KeepOriginals: env("KEEP_ORIGINALS", "false") == "true",
 		WebhookURL:    os.Getenv("WEBHOOK_URL"),
 		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
 	}

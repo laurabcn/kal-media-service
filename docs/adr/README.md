@@ -11,6 +11,7 @@ Short notes on the decisions that shaped this service: what the problem was, wha
 | [0005](0005-webhook-is-best-effort.md) | Webhooks are best effort; the status endpoint is the source of truth | Accepted |
 | [0006](0006-short-low-quality-videos.md) | Accept only short videos and re-encode them at low quality | Accepted |
 | [0007](0007-lightweight-ddd-without-cqrs.md) | Lightweight domain layer, no CQRS | Accepted |
+| [0008](0008-delete-through-the-service-and-drop-originals.md) | Delete through the service, and drop originals once processed | Accepted |
 
 ## Template
 

@@ -1,6 +1,6 @@
 # 0006. Accept only short videos and re-encode them at low quality
 
-Status: Accepted
+Status: Accepted (the decision to keep originals is superseded by [0008](0008-delete-through-the-service-and-drop-originals.md))
 Date: 2026-12-06
 
 ## Context
