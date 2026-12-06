@@ -11,8 +11,8 @@ down: ; docker compose down
 logs: ; docker compose logs -f api worker
 
 tidy: ; $(GO) go mod tidy
-# vips-tools lets the thumbnail tests run instead of being skipped.
-test: ; $(GO) sh -c 'apk add -q --no-cache vips-tools vips-heif && go test ./...'
+# vips-tools and ffmpeg let the media tests run instead of being skipped.
+test: ; $(GO) sh -c 'apk add -q --no-cache vips-tools vips-heif ffmpeg && go test ./...'
 vet: ; $(GO) go vet ./...
 lint: ; $(LINT) golangci-lint run
 fmt: ; $(LINT) golangci-lint fmt

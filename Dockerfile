@@ -17,10 +17,10 @@ USER app
 COPY --from=build /out/app /app
 ENTRYPOINT ["/app"]
 
-# The worker decodes untrusted uploads with libvips (vipsthumbnail).
+# The worker decodes untrusted uploads with libvips (images) and ffmpeg (videos).
 # VIPS_BLOCK_UNTRUSTED disables the loaders libvips flags as unsafe for untrusted input.
 FROM base AS runtime-worker
-RUN apk add --no-cache vips-tools vips-heif
+RUN apk add --no-cache vips-tools vips-heif ffmpeg
 ENV VIPS_BLOCK_UNTRUSTED=1
 USER app
 COPY --from=build /out/app /app

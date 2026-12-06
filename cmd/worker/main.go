@@ -49,8 +49,11 @@ func run(log *slog.Logger) error {
 
 	log.Info("worker started")
 	(&worker.Runner{
-		Repo:        postgres.NewRepository(pool),
-		Processor:   processing.ByKind{media.KindImage: processing.Images{Store: store}}, // videos: not yet
+		Repo: postgres.NewRepository(pool),
+		Processor: processing.ByKind{
+			media.KindImage: processing.Images{Store: store},
+			media.KindVideo: processing.Videos{Store: store},
+		},
 		Notifier:    webhook.New(cfg.WebhookURL, cfg.WebhookSecret),
 		Log:         log,
 		MaxAttempts: cfg.MaxAttempts,

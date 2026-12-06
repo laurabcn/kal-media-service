@@ -19,10 +19,11 @@ func NewService(repo Repository, store Storage, uploadTTL time.Duration) *Servic
 	return &Service{repo: repo, store: store, uploadTTL: uploadTTL}
 }
 
-// ThumbnailURLs returns time-limited URLs for the thumbnails of an image that
-// has finished processing, keyed by variant name. For anything else it returns nil.
+// ThumbnailURLs returns time-limited URLs for the thumbnails of a media item
+// that has finished processing (for a video, of its poster frame), keyed by
+// variant name. Before that it returns nil.
 func (s *Service) ThumbnailURLs(ctx context.Context, m Media) (map[string]string, error) {
-	if m.Kind != KindImage || m.Status != StatusReady {
+	if m.Status != StatusReady {
 		return nil, nil
 	}
 	urls := make(map[string]string, len(ThumbnailVariants))
@@ -66,6 +67,19 @@ func (s *Service) Register(ctx context.Context, id, contentType string) (Media, 
 		return Media{}, "", fmt.Errorf("presign upload: %w", err)
 	}
 	return m, url, nil
+}
+
+// VideoURL returns a time-limited URL for the web rendition of a video that is
+// ready, or "" for anything else.
+func (s *Service) VideoURL(ctx context.Context, m Media) (string, error) {
+	if m.Kind != KindVideo || m.Status != StatusReady {
+		return "", nil
+	}
+	u, err := s.store.PresignDownload(ctx, VideoKey(m.ID), DownloadTTL)
+	if err != nil {
+		return "", fmt.Errorf("presign video: %w", err)
+	}
+	return u, nil
 }
 
 // RequestProcessing queues the media for processing once the file is in the

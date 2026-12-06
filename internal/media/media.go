@@ -93,6 +93,11 @@ func ThumbnailKey(id string, v Variant) string {
 	return "thumbnails/" + id + "/" + v.Name + ".webp"
 }
 
+// VideoKey is where the web rendition of a video lives in the object store.
+func VideoKey(id string) string {
+	return "videos/" + id + "/web.mp4"
+}
+
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 var contentTypes = map[string]Kind{

@@ -45,8 +45,10 @@ type mediaResponse struct {
 	Error       string       `json:"error,omitempty"`
 	UploadURL   string       `json:"upload_url,omitempty"`
 	// Thumbnails maps a variant name ("small", "large") to a time-limited URL.
-	// Present only for images that are ready.
+	// Present only once the media is ready. For a video they show its poster frame.
 	Thumbnails map[string]string `json:"thumbnails,omitempty"`
+	// Video is the web rendition of a ready video.
+	Video string `json:"video,omitempty"`
 }
 
 // respond writes m as JSON, adding thumbnail URLs when there are any.
@@ -56,9 +58,14 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, status int, m m
 		s.fail(w, err)
 		return
 	}
+	video, err := s.Media.VideoURL(r.Context(), m)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	writeJSON(w, status, mediaResponse{
 		ID: m.ID, Kind: m.Kind, ContentType: m.ContentType,
-		Status: m.Status, Error: m.LastError, UploadURL: uploadURL, Thumbnails: thumbs,
+		Status: m.Status, Error: m.LastError, UploadURL: uploadURL, Thumbnails: thumbs, Video: video,
 	})
 }
 

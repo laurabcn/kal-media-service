@@ -15,6 +15,9 @@ info:
     4. The worker processes it and reports the result by webhook; `GET /media/{id}` always has the answer.
 
     Media moves through `awaiting_upload`, `queued`, `processing`, then `ready` or `failed`.
+
+    Limits: images up to 50 MiB; videos up to 30 seconds and 100 MiB. A file over the limit, or that is not
+    really an image or video, fails immediately (it is not retried) with the reason in `error`.
   license:
     name: All rights reserved
     identifier: LicenseRef-All-Rights-Reserved
@@ -243,10 +246,10 @@ components:
         thumbnails:
           type: object
           description: |
-            WebP thumbnails of an image that is `ready`, keyed by variant. `small` fits in 320x320 and
-            `large` in 1280x1280 pixels; smaller originals are not enlarged. Metadata such as EXIF
-            location is stripped. The URLs expire after one hour: request the media again for fresh ones.
-            Absent for videos and for images that are not ready.
+            WebP thumbnails of a media item that is `ready`, keyed by variant. `small` fits in 320x320 and
+            `large` in 1280x1280 pixels; smaller originals are not enlarged. For a video they show a frame
+            from the first second. Metadata such as EXIF location is stripped. The URLs expire after one hour:
+            request the media again for fresh ones. Absent until the media is ready.
           properties:
             small:
               type: string
@@ -254,6 +257,13 @@ components:
             large:
               type: string
               format: uri
+        video:
+          type: string
+          format: uri
+          description: |
+            Web rendition of a `ready` video: MP4 (H.264 and AAC) that fits in 854x854 pixels at up to 30 fps,
+            at deliberately low quality, with location and device metadata removed. Expires after one hour.
+            Absent for images and until the video is ready.
 
     WebhookPayload:
       type: object

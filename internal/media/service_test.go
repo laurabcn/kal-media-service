@@ -145,12 +145,33 @@ func TestThumbnailURLs(t *testing.T) {
 		t.Fatalf("small url = %q, want %q", got, want)
 	}
 
+	video := media.Media{ID: testID, Kind: media.KindVideo, Status: media.StatusReady}
+	if urls, err := svc.ThumbnailURLs(ctx, video); err != nil || len(urls) != len(media.ThumbnailVariants) {
+		t.Errorf("ready video should have poster thumbnails: urls=%v err=%v", urls, err)
+	}
+
+	queued := media.Media{ID: testID, Kind: media.KindImage, Status: media.StatusQueued}
+	if urls, err := svc.ThumbnailURLs(ctx, queued); err != nil || urls != nil {
+		t.Errorf("queued image: urls=%v err=%v, want none", urls, err)
+	}
+}
+
+func TestVideoURL(t *testing.T) {
+	svc := media.NewService(newFakeRepo(), fakeStore{}, time.Minute)
+	ctx := context.Background()
+
+	ready := media.Media{ID: testID, Kind: media.KindVideo, Status: media.StatusReady}
+	u, err := svc.VideoURL(ctx, ready)
+	if want := "https://store.example/get/videos/" + testID + "/web.mp4"; err != nil || u != want {
+		t.Fatalf("got %q, %v; want %q", u, err, want)
+	}
+
 	for name, m := range map[string]media.Media{
-		"image not ready": {ID: testID, Kind: media.KindImage, Status: media.StatusQueued},
-		"video":           {ID: testID, Kind: media.KindVideo, Status: media.StatusReady},
+		"video not ready": {ID: testID, Kind: media.KindVideo, Status: media.StatusProcessing},
+		"image":           {ID: testID, Kind: media.KindImage, Status: media.StatusReady},
 	} {
-		if urls, err := svc.ThumbnailURLs(ctx, m); err != nil || urls != nil {
-			t.Errorf("%s: urls=%v err=%v, want none", name, urls, err)
+		if u, err := svc.VideoURL(ctx, m); err != nil || u != "" {
+			t.Errorf("%s: got %q, %v; want none", name, u, err)
 		}
 	}
 }
