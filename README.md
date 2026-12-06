@@ -37,6 +37,8 @@ Media moves through `awaiting_upload → queued → processing → ready | faile
 
 ## Design decisions
 
+Each has a longer write-up, with the alternatives that were rejected, in [`docs/adr`](docs/adr/README.md).
+
 - **Direct-to-storage uploads.** Videos are large, so clients upload to the bucket with a presigned URL and never stream through the API.
 - **The caller chooses the ID.** Python generates the UUID, which makes `POST /media` and `POST /media/{id}/process` idempotent. A cron can safely re-send a call that may or may not have gone through, which is exactly how this system gets used.
 - **A job queue in Postgres, not Redis.** Workers claim rows with `FOR UPDATE SKIP LOCKED`. One fewer moving part, and the job state lives in the same transaction domain as the data. Jobs stuck in `processing` (a crashed worker) are reclaimed automatically, and failures retry with growing backoff up to `MAX_ATTEMPTS`.
@@ -61,6 +63,7 @@ internal/processing image thumbnails, video transcoding, per-kind dispatch
 internal/webhook   signed result notifications
 internal/worker    job loop with retries and graceful shutdown
 db/migrations      SQL schema
+docs/adr           architecture decision records
 ```
 
 ## Running it
