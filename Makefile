@@ -1,6 +1,6 @@
 # Go tooling runs in Docker so a local Go install is optional.
 GO   = docker run --rm -v "$(CURDIR)":/app -w /app -v kal-gocache:/go golang:1.25-alpine
-LINT = docker run --rm -v "$(CURDIR)":/app -w /app -v kal-gocache:/go -v kal-lintcache:/root/.cache golangci/golangci-lint:latest
+LINT = docker run --rm -v "$(CURDIR)":/app -w /app -v kal-gocache:/go -v kal-lintcache:/root/.cache golangci/golangci-lint:v2.15.0
 
 .PHONY: init up down logs tidy test vet lint fmt
 
