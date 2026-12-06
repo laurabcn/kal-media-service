@@ -1,5 +1,7 @@
 # Kal media service
 
+[![CI](https://github.com/laurabcn/kal-media-service/actions/workflows/ci.yml/badge.svg)](https://github.com/laurabcn/kal-media-service/actions/workflows/ci.yml)
+
 A Go microservice that handles photo and video uploads for **kals** (knit-alongs: meetups where people knit together). Organisers and attendees share pictures and videos of the event; this service stores them, processes them in the background and reports back.
 
 It is the media half of a larger system. A separate Python backend owns users, meetups and permissions, and it is this service's only client.
