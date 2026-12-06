@@ -76,7 +76,17 @@ make logs
 make down
 ```
 
-Other targets: `make test`, `make vet`, `make lint`, `make fmt`, `make tidy`. CI runs the same checks (vet, tests with the race detector, golangci-lint, OpenAPI lint, Docker builds).
+Other targets: `make test`, `make test-integration`, `make vet`, `make lint`, `make fmt`, `make tidy`. CI runs the same checks (vet, tests with the race detector, golangci-lint, OpenAPI lint, Docker builds) plus the integration tests.
+
+### Tests
+
+- **Unit tests** (`make test`) cover the domain and the image and video processing with real files, in a few seconds and with no services.
+- **Integration tests** (`make test-integration`) run against a real Postgres and a real S3-compatible store, behind the `integration` build tag. Each test gets its own database. They check that:
+  - the queue never hands the same item to two workers (verified by removing `SKIP LOCKED` and watching the test fail: items were claimed up to five times);
+  - presigned URLs work against a real store, are bound to their content type and expire;
+  - the whole flow works with the real API and worker: register, upload, process, thumbnails and web video, signed webhook, a corrupt file that fails once and is later retried, and the request validation.
+
+  Without the services they are skipped locally, but fail when `CI` is set, so a green build cannot mean "nothing ran".
 
 ### Try it
 
@@ -128,4 +138,4 @@ Upload, queue, retries, webhooks, **image thumbnails and video processing** are 
 
 ## License
 
-Copyright (c) 2026 laurabcn. **All rights reserved.** The code is public to be read and evaluated (for example as part of a portfolio or hiring process), not to be copied or reused. See [LICENSE](LICENSE).
+Copyright (c) 2026 laurabcn. **All rights reserved.** The code is public to be read and evaluated (this is a portfolio project), not to be copied or reused. See [LICENSE](LICENSE).

@@ -17,7 +17,7 @@ services:
 
   # Local S3-compatible store (MinIO no longer publishes public images).
   s3:
-    image: rustfs/rustfs
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     environment:
       RUSTFS_ACCESS_KEY: kalkal
       RUSTFS_SECRET_KEY: kalkalkal
@@ -51,6 +51,29 @@ services:
       postgres: { condition: service_healthy }
       s3-init: { condition: service_completed_successfully }
 
+  # Integration tests: `make test-integration`. Runs inside the compose network,
+  # against the real Postgres and S3 above. Each test gets its own database.
+  integration:
+    profiles: ["test"]
+    image: golang:1.25-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+      - gocache:/go
+    environment:
+      TEST_DATABASE_URL: postgres://kal:kal@postgres:5432/postgres?sslmode=disable
+      TEST_S3_ENDPOINT: http://s3:9000
+      TEST_S3_BUCKET: kal-media-test
+      TEST_S3_ACCESS_KEY: kalkal
+      TEST_S3_SECRET_KEY: kalkalkal
+    depends_on:
+      postgres: { condition: service_healthy }
+      s3: { condition: service_started }
+    command: >
+      sh -c "apk add -q --no-cache vips-tools vips-heif ffmpeg &&
+             go test -tags integration -count=1 ./..."
+
 volumes:
+  gocache:
   pgdata:
   s3data:
